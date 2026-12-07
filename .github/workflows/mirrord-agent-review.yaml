@@ -1,7 +1,7 @@
 name: mirrord agent review
 
-# Starts a session of the mirrord agent when a MetalBear member reviews a pull request that the agent opened, so that the
-# agent addresses the comments of the review. A repository calls it on `pull_request_review`.
+# Starts a session of the mirrord agent when a person with write access reviews a pull request that the agent opened, so
+# that the agent addresses the comments of the review. A repository calls it on `pull_request_review`.
 # The ids are those of `services/ai-sre/claude-lock.json` in the operator repository.
 on:
   workflow_call:
@@ -17,17 +17,31 @@ permissions: {}
 
 jobs:
   start:
-    # Anyone can review a pull request of a public repository, so only members of the organization start a session.
     if: >-
       github.event.pull_request.user.login == 'metalbear-ai-sre[bot]' &&
-      github.event.review.user.type == 'User' &&
-      contains(fromJSON('["OWNER", "MEMBER"]'), github.event.review.author_association)
+      github.event.review.user.type == 'User'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     concurrency:
       group: mirrord-agent-review-${{ github.repository }}-${{ github.event.pull_request.number }}
       cancel-in-progress: false
     steps:
+      # Anyone can review a pull request of a public repository. The event's `author_association` reports a member whose
+      # membership is private as `CONTRIBUTOR`, so the check reads the reviewer's permission instead.
+      - name: Check that the reviewer can write
+        id: reviewer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEWER: ${{ github.event.review.user.login }}
+        run: |
+          permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$REVIEWER/permission" --jq .permission)
+          case "$permission" in
+            admin | maintain | write) echo "allowed=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "$REVIEWER has $permission access, so no session starts." ;;
+          esac
       - name: Start a session
+        if: steps.reviewer.outputs.allowed == 'true'
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           AGENT_ID: ${{ inputs.agent-id }}
@@ -39,7 +53,7 @@ jobs:
           REVIEWER: ${{ github.event.review.user.login }}
         run: |
           message=$(printf '%s\n' \
-            'A MetalBear member reviewed a pull request that you opened. Address the comments of the review with the' \
+            'A person with write access reviewed a pull request that you opened. Address the comments of the review with the' \
             '`address-review-comments` skill and answer in their threads. No Slack thread belongs to this session,' \
             'so post nothing in Slack.' \
             '' \
